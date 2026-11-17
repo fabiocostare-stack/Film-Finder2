@@ -8,9 +8,16 @@
     "scheme": "film-finder",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": false
+      "supportsTablet": false,
+      "bundleIdentifier": "com.fabiocostare.filmfinder"
     },
-    "android": {},
+    "android": {
+      "package": "com.fabiocostare.filmfinder",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/icon.png",
+        "backgroundColor": "#111116"
+      }
+    },
     "web": {
       "favicon": "./assets/images/icon.png"
     },
@@ -19,11 +26,19 @@
       "image": "./assets/images/icon.png",
       "resizeMode": "contain"
     },
-    "plugins": ["expo-router"],
+    "plugins": [
+      "expo-router"
+    ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true,
       "baseUrl": "/Film-Finder2"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "9f731314-401b-457f-af02-4b2ca4f2ff2f"
+      }
+    },
+    "owner": "fabiocosta94"
   }
 }
