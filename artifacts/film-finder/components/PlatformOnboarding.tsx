@@ -3,7 +3,6 @@ import {
   useListMovieProviders,
   getListMovieProvidersQueryKey,
   getTmdbApiKey,
-  setTmdbApiKey,
 } from "@workspace/api-client-react";
 import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
@@ -41,6 +40,7 @@ export default function PlatformOnboarding() {
     preferences,
     toggleProvider,
     completePlatformSetup,
+    saveTmdbApiKey,
   } = usePreferences();
 
   const [apiKeyInput, setApiKeyInput] = useState<string>(
@@ -71,7 +71,7 @@ export default function PlatformOnboarding() {
     if (!trimmed) return;
     Keyboard.dismiss();
     setSubmittedAttempt(true);
-    setTmdbApiKey(trimmed);
+    saveTmdbApiKey(trimmed);
     setHasStoredKey(true);
     setEditingKey(false);
     void providers.refetch();

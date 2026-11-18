@@ -15,7 +15,6 @@ import {
   useListMovieProviders,
   type MovieProvider,
   getTmdbApiKey,
-  setTmdbApiKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
@@ -36,6 +35,7 @@ export default function ProfileScreen() {
     isReady,
     storageError,
     saveTaste,
+    saveTmdbApiKey,
     toggleProvider,
     clearRecommendationHistory,
   } = usePreferences();
@@ -51,7 +51,7 @@ export default function ProfileScreen() {
   };
 
   const handleSaveApiKey = () => {
-    setTmdbApiKey(apiKeyInput.trim() || null);
+    saveTmdbApiKey(apiKeyInput.trim() || null);
     setApiKeySaved(true);
     queryClient.invalidateQueries();
   };

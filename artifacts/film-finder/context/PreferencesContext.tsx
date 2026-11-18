@@ -1,8 +1,9 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type {
-  DirectorProfile,
-  Movie,
-  MovieProvider,
+import {
+  setTmdbApiKey,
+  type DirectorProfile,
+  type Movie,
+  type MovieProvider,
 } from "@workspace/api-client-react";
 import {
   createContext,
@@ -15,6 +16,7 @@ import {
 } from "react";
 
 const STORAGE_KEY = "film-finder.preferences.v1";
+const TMDB_API_KEY_STORAGE = "film-finder.tmdb-api-key.v1";
 
 export type MoviePreferences = {
   watchedMovies: Movie[];
@@ -38,6 +40,7 @@ type PreferencesContextValue = {
   toggleProvider: (provider: MovieProvider) => void;
   completePlatformSetup: () => void;
   saveTaste: (taste: string) => void;
+  saveTmdbApiKey: (key: string | null) => void;
   markShown: (ids: number[]) => void;
   dismissMovie: (movie: Movie) => void;
   clearRecommendationHistory: () => void;
@@ -128,12 +131,20 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    void AsyncStorage.getItem(STORAGE_KEY)
-      .then((stored) => {
-        if (!mounted || !stored) return;
-        const parsed: unknown = JSON.parse(stored);
-        const restored = restorePreferences(parsed);
-        if (restored) setPreferences(restored);
+    void Promise.all([
+      AsyncStorage.getItem(STORAGE_KEY),
+      AsyncStorage.getItem(TMDB_API_KEY_STORAGE),
+    ])
+      .then(([stored, storedApiKey]) => {
+        if (!mounted) return;
+        if (storedApiKey && storedApiKey.trim()) {
+          setTmdbApiKey(storedApiKey.trim());
+        }
+        if (stored) {
+          const parsed: unknown = JSON.parse(stored);
+          const restored = restorePreferences(parsed);
+          if (restored) setPreferences(restored);
+        }
       })
       .catch(() => {
         if (mounted) setStorageError(true);
@@ -211,6 +222,20 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     setPreferences((current) => ({ ...current, taste }));
   }, []);
 
+  const saveTmdbApiKey = useCallback((key: string | null) => {
+    const trimmed = key ? key.trim() : "";
+    setTmdbApiKey(trimmed || null);
+    if (trimmed) {
+      void AsyncStorage.setItem(TMDB_API_KEY_STORAGE, trimmed).catch(() =>
+        setStorageError(true),
+      );
+    } else {
+      void AsyncStorage.removeItem(TMDB_API_KEY_STORAGE).catch(() =>
+        setStorageError(true),
+      );
+    }
+  }, []);
+
   const markShown = useCallback((ids: number[]) => {
     if (ids.length === 0) return;
     setPreferences((current) => {
@@ -259,6 +284,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       toggleProvider,
       completePlatformSetup,
       saveTaste,
+      saveTmdbApiKey,
       markShown,
       dismissMovie,
       clearRecommendationHistory,
@@ -273,6 +299,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       toggleProvider,
       completePlatformSetup,
       saveTaste,
+      saveTmdbApiKey,
       markShown,
       dismissMovie,
       clearRecommendationHistory,
