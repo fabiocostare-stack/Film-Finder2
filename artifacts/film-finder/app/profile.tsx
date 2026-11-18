@@ -23,6 +23,7 @@ import {
   CatalogNotice,
   getCatalogErrorMessage,
 } from "@/components/CatalogNotice";
+import { TmdbAttribution } from "@/components/TmdbAttribution";
 import { usePreferences } from "@/context/PreferencesContext";
 import { useColors } from "@/hooks/useColors";
 
@@ -327,14 +328,7 @@ export default function ProfileScreen() {
         </Text>
       ) : null}
 
-      <View style={[styles.credit, { borderColor: colors.border }]}>
-        <Text style={[styles.creditTitle, { color: colors.foreground }]}>
-          Dati del catalogo
-        </Text>
-        <Text style={[styles.creditText, { color: colors.mutedForeground }]}>
-          Questo prodotto usa l’API TMDB ma non è approvato né certificato da TMDB.
-        </Text>
-      </View>
+      <TmdbAttribution />
     </ScrollView>
   );
 }

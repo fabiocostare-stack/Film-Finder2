@@ -4,6 +4,9 @@ export { setBaseUrl, setAuthTokenGetter } from "./custom-fetch";
 export {
   setTmdbApiKey,
   getTmdbApiKey,
+  setTmdbProxyUrl,
+  getTmdbProxyUrl,
+  isTmdbConfigured,
   loadDirectorFilmography,
   loadMoviesOnProviders,
   loadMoviesAvailableInRegion,

@@ -3,6 +3,7 @@ import {
   useListMovieProviders,
   getListMovieProvidersQueryKey,
   getTmdbApiKey,
+  isTmdbConfigured,
 } from "@workspace/api-client-react";
 import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
@@ -21,6 +22,7 @@ import {
   View,
 } from "react-native";
 import { getCatalogErrorMessage } from "@/components/CatalogNotice";
+import { TmdbAttribution } from "@/components/TmdbAttribution";
 import { usePreferences } from "@/context/PreferencesContext";
 import { useColors } from "@/hooks/useColors";
 
@@ -47,7 +49,7 @@ export default function PlatformOnboarding() {
     () => getTmdbApiKey() ?? "",
   );
   const [hasStoredKey, setHasStoredKey] = useState<boolean>(() =>
-    Boolean(getTmdbApiKey()),
+    isTmdbConfigured(),
   );
   const [editingKey, setEditingKey] = useState<boolean>(false);
   const [hideKey, setHideKey] = useState<boolean>(false);
@@ -617,6 +619,8 @@ export default function PlatformOnboarding() {
             )}
           </>
         )}
+
+        <TmdbAttribution compact />
       </ScrollView>
 
       {!needsApiKeyStep ? (

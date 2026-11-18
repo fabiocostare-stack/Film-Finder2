@@ -17,6 +17,29 @@ const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 const cache = new Map<string, { expiresAt: number; value: unknown }>();
 
 let inMemoryTmdbKey: string | null = null;
+let inMemoryProxyUrl: string | null = null;
+
+function normalizeBaseUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim().replace(/\/+$/, "");
+  return trimmed || null;
+}
+
+export function setTmdbProxyUrl(url: string | null): void {
+  inMemoryProxyUrl = normalizeBaseUrl(url);
+}
+
+export function getTmdbProxyUrl(): string | null {
+  if (inMemoryProxyUrl) return inMemoryProxyUrl;
+  const globalObj = globalThis as unknown as {
+    process?: { env?: Record<string, string | undefined> };
+  };
+  return normalizeBaseUrl(globalObj.process?.env?.EXPO_PUBLIC_TMDB_PROXY_URL);
+}
+
+export function isTmdbConfigured(): boolean {
+  return Boolean(getTmdbProxyUrl() || getTmdbApiKey());
+}
 
 export function setTmdbApiKey(key: string | null): void {
   inMemoryTmdbKey = key ? key.trim() : null;
@@ -236,7 +259,8 @@ async function getTmdb<T>(
   cacheMs = 5 * 60 * 1000,
 ): Promise<T> {
   const apiKey = getTmdbApiKey();
-  if (!apiKey) {
+  const proxyUrl = getTmdbProxyUrl();
+  if (!apiKey && !proxyUrl) {
     throw new ClientMovieError(
       503,
       "movie_service_not_configured",
@@ -251,8 +275,13 @@ async function getTmdb<T>(
   const cached = cache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.value as T;
 
-  const url = new URL(`${TMDB_BASE_URL}${path}`);
-  url.searchParams.set("api_key", apiKey);
+  const url =
+    proxyUrl && !apiKey
+      ? new URL(`${proxyUrl}${path}`)
+      : new URL(`${TMDB_BASE_URL}${path}`);
+  if (apiKey) {
+    url.searchParams.set("api_key", apiKey);
+  }
   for (const [key, value] of sortedParams) {
     url.searchParams.set(key, String(value));
   }
