@@ -12,10 +12,16 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_TMDB_PROXY_URL": "https://film-finder-tmdb.fabio-costa-re.workers.dev"
       }
     },
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_TMDB_PROXY_URL": "https://film-finder-tmdb.fabio-costa-re.workers.dev"
+      }
     }
   },
   "submit": {

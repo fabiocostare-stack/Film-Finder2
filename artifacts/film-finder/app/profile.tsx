@@ -15,6 +15,7 @@ import {
   useListMovieProviders,
   type MovieProvider,
   getTmdbApiKey,
+  getTmdbProxyUrl,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
@@ -45,6 +46,7 @@ export default function ProfileScreen() {
   const queryClient = useQueryClient();
   const [apiKeyInput, setApiKeyInput] = useState<string>(() => getTmdbApiKey() ?? "");
   const [apiKeySaved, setApiKeySaved] = useState<boolean>(true);
+  const usingProxy = Boolean(getTmdbProxyUrl());
 
   const handleApiKeyChange = (val: string) => {
     setApiKeyInput(val);
@@ -267,7 +269,9 @@ export default function ProfileScreen() {
               Chiave API TMDB
             </Text>
             <Text style={[styles.panelCaption, { color: colors.mutedForeground }]}>
-              Inserisci la tua chiave gratuita di themoviedb.org
+              {usingProxy
+                ? "Catalogo già attivo via proxy. Puoi comunque inserire una chiave personale opzionale."
+                : "Inserisci la tua chiave gratuita di themoviedb.org"}
             </Text>
           </View>
         </View>
@@ -292,8 +296,10 @@ export default function ProfileScreen() {
           <Text style={[styles.charCount, { color: colors.mutedForeground }]}>
             {apiKeySaved
               ? apiKeyInput
-                ? "Chiave attiva e salvata"
-                : "Nessuna chiave configurata"
+                ? "Chiave personale attiva e salvata"
+                : usingProxy
+                  ? "Catalogo attivo automaticamente (proxy)"
+                  : "Nessuna chiave configurata"
               : "Modifiche non salvate"}
           </Text>
           <Pressable

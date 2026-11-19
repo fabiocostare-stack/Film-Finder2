@@ -44,6 +44,7 @@ jobs:
         run: pnpm run build:web
         env:
           NODE_ENV: production
+          EXPO_PUBLIC_TMDB_PROXY_URL: https://film-finder-tmdb.fabio-costa-re.workers.dev
 
       - name: Add PWA tags to index.html
         run: |
