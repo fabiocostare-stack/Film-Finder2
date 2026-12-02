@@ -372,42 +372,56 @@ export function FilmCard({
               Disponibilità non verificabile al momento.
             </Text>
           ) : availability.data?.providers.length ? (
-            <View style={styles.providerList}>
-              {availability.data.providers.map((provider) => (
-                <Text
-                  key={provider.id}
-                  style={[
-                    styles.providerPill,
-                    { color: colors.foreground, borderColor: colors.border },
-                  ]}
-                >
-                  {provider.name}
-                </Text>
-              ))}
-              {availability.data.link ? (
-                <Pressable
-                  accessibilityRole="link"
-                  onPress={() =>
-                    void Linking.openURL(availability.data?.link ?? "")
-                  }
-                  style={({ pressed }) => [
-                    styles.tmdbLink,
-                    { opacity: pressed ? 0.65 : 1 },
-                  ]}
-                >
+            <>
+              <View style={styles.providerList}>
+                {availability.data.providers.map((provider) => (
                   <Text
-                    style={[styles.tmdbLinkText, { color: colors.primary }]}
+                    key={provider.id}
+                    style={[
+                      styles.providerPill,
+                      { color: colors.foreground, borderColor: colors.border },
+                    ]}
                   >
-                    Dettagli
+                    {provider.name}
                   </Text>
-                  <Feather
-                    name="external-link"
-                    size={12}
-                    color={colors.primary}
-                  />
-                </Pressable>
+                ))}
+                {availability.data.link ? (
+                  <Pressable
+                    accessibilityRole="link"
+                    onPress={() =>
+                      void Linking.openURL(availability.data?.link ?? "")
+                    }
+                    style={({ pressed }) => [
+                      styles.tmdbLink,
+                      { opacity: pressed ? 0.65 : 1 },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.tmdbLinkText, { color: colors.primary }]}
+                    >
+                      Dettagli
+                    </Text>
+                    <Feather
+                      name="external-link"
+                      size={12}
+                      color={colors.primary}
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
+              {availability.data.providers.some((p) => p.id === 109) &&
+              availability.data.providers.length > 1 ? (
+                <Text
+                  style={[
+                    styles.availabilityHint,
+                    { color: colors.mutedForeground },
+                  ]}
+                >
+                  Nota: su Timvision alcuni titoli richiedono un pacchetto
+                  aggiuntivo (es. Disney+, Paramount+ o Infinity+).
+                </Text>
               ) : null}
-            </View>
+            </>
           ) : (
             <Text
               style={[
@@ -575,6 +589,7 @@ const styles = StyleSheet.create({
   },
   availabilityTitle: { fontSize: 11, fontFamily: "Inter_600SemiBold" },
   availabilityText: { fontSize: 10, lineHeight: 15 },
+  availabilityHint: { fontSize: 9.5, lineHeight: 14, fontStyle: "italic" },
   providerList: {
     flexDirection: "row",
     alignItems: "center",

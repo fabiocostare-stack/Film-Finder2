@@ -178,6 +178,23 @@ function mapMovie(movie: TmdbMovie): Movie {
   };
 }
 
+const PROVIDER_ALIASES: Record<number, number[]> = {
+  119: [2100, 9], // Amazon Prime Video <-> Amazon Prime Video with Ads
+  2100: [119, 9],
+  9: [119, 2100],
+};
+
+function expandProviderIds(ids: number[]): number[] {
+  const expanded = new Set<number>();
+  for (const id of ids) {
+    expanded.add(id);
+    for (const alias of PROVIDER_ALIASES[id] ?? []) {
+      expanded.add(alias);
+    }
+  }
+  return [...expanded];
+}
+
 function mapProvider(provider: TmdbProvider): MovieProvider {
   return {
     id: provider.provider_id,
@@ -546,7 +563,7 @@ async function filterMoviesOnSelectedProviders<T extends { movie: Movie }>(
   selectedProviderIds: number[],
   limit: number,
 ): Promise<T[]> {
-  const providerIds = new Set(selectedProviderIds);
+  const providerIds = new Set(expandProviderIds(selectedProviderIds));
   const verified: T[] = [];
   for (
     let offset = 0;
@@ -588,7 +605,7 @@ async function getAvailableSimilarMovies(
   checkedIds: Set<number>,
 ): Promise<SimilarMovie[]> {
   const excluded = new Set(excludeIds);
-  const providerIds = new Set(selectedProviderIds);
+  const providerIds = new Set(expandProviderIds(selectedProviderIds));
   const eligible = candidates.filter(
     ({ movie }) =>
       !excluded.has(movie.id) &&
@@ -941,7 +958,7 @@ export async function loadMoviesOnProviders(
   providerIds: number[],
   region = "IT",
 ): Promise<number[]> {
-  const wanted = new Set(providerIds);
+  const wanted = new Set(expandProviderIds(providerIds));
   const available: number[] = [];
   for (let offset = 0; offset < movieIds.length; offset += 6) {
     const batch = movieIds.slice(offset, offset + 6);
@@ -1240,7 +1257,7 @@ export async function handleClientApiRequest(
       region,
       include_adult: "false",
       sort_by: "vote_average.desc",
-      with_watch_providers: providers.join("|"),
+      with_watch_providers: expandProviderIds(providers).join("|"),
       with_watch_monetization_types: "flatrate|free|ads",
       watch_region: region,
     };
@@ -1456,7 +1473,7 @@ export async function handleClientApiRequest(
       sort_by: "popularity.desc",
       "vote_average.gte": 7.2,
       "vote_count.gte": 1000,
-      with_watch_providers: providerIds.join("|"),
+      with_watch_providers: expandProviderIds(providerIds).join("|"),
       with_watch_monetization_types: "flatrate|free|ads",
     };
 
@@ -1623,6 +1640,17 @@ export async function handleClientApiRequest(
       ...(availability?.ads ?? []),
     ]) {
       const mapped = mapProvider(provider);
+      // Unifica "Amazon Prime Video with Ads" (2100) / ID 9 sotto "Amazon Prime Video" (119)
+      if (mapped.id === 2100 || mapped.id === 9) {
+        if (!providers.has(119)) {
+          providers.set(119, {
+            ...mapped,
+            id: 119,
+            name: "Amazon Prime Video",
+          });
+        }
+        continue;
+      }
       providers.set(mapped.id, mapped);
     }
     const response: MovieAvailabilityResponse = {
