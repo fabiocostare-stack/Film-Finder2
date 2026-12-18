@@ -14,6 +14,7 @@ import {
   type DirectorProfile,
   type DirectorRecommendation,
   type GetDirectorDiscoveriesParams,
+  type Movie,
 } from "@workspace/api-client-react";
 import { FilmCard } from "@/components/FilmCard";
 import {
@@ -26,19 +27,48 @@ import { useMovieCredits } from "@/hooks/useMovieCredits";
 
 const DIRECTOR_STALE_TIME = 30 * 60 * 1000;
 
+function getPreferredGenres(
+  watchedMovies: Movie[],
+  savedMovies: Movie[],
+): number[] {
+  const weights = new Map<number, number>();
+  const addMovies = (movies: Movie[], weightScale: number) => {
+    movies.slice(0, 60).forEach((movie, index) => {
+      const recencyWeight = weightScale / (1 + index * 0.08);
+      for (const genreId of new Set(movie.genreIds)) {
+        weights.set(genreId, (weights.get(genreId) ?? 0) + recencyWeight);
+      }
+    });
+  };
+  addMovies(watchedMovies, 1);
+  addMovies(savedMovies, 1.15);
+  return [...weights.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .slice(0, 6)
+    .map(([genreId]) => genreId);
+}
+
 type DirectorDiscoveryProps = {
   onOpenDirector: (director: DirectorProfile) => void;
 };
 
 export function DirectorDiscovery({ onOpenDirector }: DirectorDiscoveryProps) {
   const colors = useColors();
-  const [rotation, setRotation] = useState(0);
+  const [rotation, setRotation] = useState<number>(() =>
+    Math.floor(Math.random() * 1000),
+  );
+  const [recentDirectorIds, setRecentDirectorIds] = useState<number[]>([]);
   const {
     preferences,
     isReady,
     toggleWatchedMovie,
     toggleSavedMovie,
   } = usePreferences();
+  const preferredGenreIds = useMemo(
+    () =>
+      getPreferredGenres(preferences.watchedMovies, preferences.savedMovies),
+    [preferences.savedMovies, preferences.watchedMovies],
+  );
   const params = useMemo<GetDirectorDiscoveriesParams>(
     () => ({
       region: "IT",
@@ -48,14 +78,22 @@ export function DirectorDiscovery({ onOpenDirector }: DirectorDiscoveryProps) {
         .join(","),
       watchedMovieIds:
         preferences.watchedMovies
-          .slice(0, 200)
+          .slice(0, 80)
           .map((movie) => movie.id)
           .join(",") || undefined,
+      savedMovieIds:
+        preferences.savedMovies
+          .slice(0, 80)
+          .map((movie) => movie.id)
+          .join(",") || undefined,
+      genreIds: preferredGenreIds.join(",") || undefined,
+      taste: preferences.taste.trim() || undefined,
       followedDirectorIds:
         preferences.followedDirectors
           .slice(0, 40)
           .map((director) => director.id)
           .join(",") || undefined,
+      excludeDirectorIds: recentDirectorIds.join(",") || undefined,
       excludeMovieIds:
         [
           ...preferences.dismissedMovieIds.slice(-200),
@@ -63,11 +101,14 @@ export function DirectorDiscovery({ onOpenDirector }: DirectorDiscoveryProps) {
         ].join(",") || undefined,
     }),
     [
+      preferredGenreIds,
+      recentDirectorIds,
       rotation,
       preferences.dismissedMovieIds,
       preferences.followedDirectors,
       preferences.savedMovies,
       preferences.selectedProviders,
+      preferences.taste,
       preferences.watchedMovies,
     ],
   );
@@ -116,10 +157,10 @@ export function DirectorDiscovery({ onOpenDirector }: DirectorDiscoveryProps) {
       item.source === "followed"
         ? "Lo segui"
         : item.source === "watched"
-          ? "Dai film che hai già visto"
+          ? "Dai tuoi film visti e salvati"
           : item.source === "similar"
-            ? "Affini ai film che hai visto"
-            : "Da un film molto apprezzato";
+            ? "Affini ai tuoi film e gusti"
+            : "Molto apprezzato sui tuoi servizi";
     const visibleMovies = item.movies.filter(
       (movie) => !watchedMovieIds.has(movie.id) && !savedMovieIds.has(movie.id),
     );
@@ -250,13 +291,24 @@ export function DirectorDiscovery({ onOpenDirector }: DirectorDiscoveryProps) {
           <Text
             style={[styles.sectionSubtitle, { color: colors.mutedForeground }]}
           >
-            Dai film che hai visto e dai registi affini
+            Dai film visti e salvati, attori, generi e registi affini
           </Text>
         </View>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Aggiorna i registi"
-          onPress={() => setRotation((current) => (current + 1) % 1_000_000)}
+          onPress={() => {
+            const currentIds = [
+              ...(discoveries.data?.personalized ?? []),
+              ...(discoveries.data?.discover ?? []),
+            ].map((item) => item.director.id);
+            if (currentIds.length > 0) {
+              setRecentDirectorIds((prev) =>
+                [...new Set([...prev, ...currentIds])].slice(-24),
+              );
+            }
+            setRotation((current) => (current + 1) % 1_000_000);
+          }}
           disabled={discoveries.isFetching}
           style={({ pressed }) => [
             styles.refreshButton,
@@ -290,8 +342,8 @@ export function DirectorDiscovery({ onOpenDirector }: DirectorDiscoveryProps) {
             Costruiamo i tuoi gusti da qui
           </Text>
           <Text style={[styles.emptyBody, { color: colors.mutedForeground }]}>
-            Segna come visti alcuni film: useremo questa informazione senza
-            presumere che ogni film visto ti sia piaciuto.
+            Segna come visti o salva alcuni film: useremo registi, attori e
+            generi per proporre autori vicini ai tuoi gusti.
           </Text>
         </View>
       )}

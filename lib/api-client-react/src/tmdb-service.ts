@@ -218,6 +218,97 @@ function rotateItems<T>(items: readonly T[], offset: number): T[] {
   return [...items.slice(start), ...items.slice(0, start)];
 }
 
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function seededShuffle<T>(items: readonly T[], seed: number): T[] {
+  const result = [...items];
+  const rand = seededRandom(seed);
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+function interleaveUnique(
+  primary: readonly number[],
+  secondary: readonly number[],
+): number[] {
+  const seen = new Set<number>();
+  const result: number[] = [];
+  const maxLen = Math.max(primary.length, secondary.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if (i < primary.length) {
+      const id = primary[i];
+      if (!seen.has(id)) {
+        seen.add(id);
+        result.push(id);
+      }
+    }
+    if (i < secondary.length) {
+      const id = secondary[i];
+      if (!seen.has(id)) {
+        seen.add(id);
+        result.push(id);
+      }
+    }
+  }
+  return result;
+}
+
+function pickRotatedSlice<T>(
+  items: readonly T[],
+  count: number,
+  rotation: number,
+  salt: number,
+): T[] {
+  if (items.length <= count) return [...items];
+  const seed = Math.imul(rotation + 1, 2654435761) + salt;
+  return seededShuffle(items, seed).slice(0, count);
+}
+
+function bayesianRating(voteAverage: number, voteCount: number): number {
+  const v = Math.max(0, voteCount);
+  const m = 250;
+  const C = 7.0;
+  return (v / (v + m)) * voteAverage + (m / (v + m)) * C;
+}
+
+function normalizedQuality(voteAverage: number, voteCount: number): number {
+  return Math.max(0, Math.min(1, (bayesianRating(voteAverage, voteCount) - 6.5) / 2.2));
+}
+
+function itemJitter(id: number, rotation: number, maxJitter: number): number {
+  const seed = Math.imul(id, 73856093) ^ Math.imul(rotation + 1, 19349663);
+  return seededRandom(seed)() * maxJitter;
+}
+
+function prioritizeFresh<T>(
+  items: readonly T[],
+  getId: (item: T) => number,
+  recent: Set<number>,
+  seed: number,
+): T[] {
+  const fresh: T[] = [];
+  const stale: T[] = [];
+  for (const item of items) {
+    if (recent.has(getId(item))) stale.push(item);
+    else fresh.push(item);
+  }
+  return [
+    ...seededShuffle(fresh, seed),
+    ...seededShuffle(stale, seed + 997),
+  ];
+}
+
 const genreTerms: Record<number, string[]> = {
   12: ["avventura", "avventuroso", "adventure"],
   14: ["fantasy", "magia", "magico", "fantastico", "fantastici"],
@@ -340,10 +431,10 @@ async function getTmdb<T>(
 
   const value = (await response.json()) as T;
   cache.set(cacheKey, { expiresAt: Date.now() + cacheMs, value });
-  if (cache.size > 400) {
+  if (cache.size > 1000) {
     const now = Date.now();
     for (const [key, entry] of cache) {
-      if (entry.expiresAt <= now || cache.size > 350) cache.delete(key);
+      if (entry.expiresAt <= now || cache.size > 800) cache.delete(key);
     }
   }
   return value;
@@ -371,7 +462,7 @@ async function getSimilarMovies(
   const candidates = new Map<number, SimilarMovie>();
   const responses = await Promise.allSettled(
     seedMovieIds
-      .slice(0, 4)
+      .slice(0, 6)
       .map((movieId) =>
         getTmdb<TmdbList<TmdbMovie>>(
           `/movie/${movieId}/recommendations`,
@@ -400,9 +491,9 @@ async function getSimilarMovies(
   return [...candidates.values()].sort(
     (a, b) =>
       b.matchedSeeds - a.matchedSeeds ||
-      b.rankScore - a.rankScore ||
-      (b.movie.vote_average ?? 0) - (a.movie.vote_average ?? 0) ||
-      (b.movie.vote_count ?? 0) - (a.movie.vote_count ?? 0),
+      bayesianRating(b.movie.vote_average ?? 0, b.movie.vote_count ?? 0) -
+        bayesianRating(a.movie.vote_average ?? 0, a.movie.vote_count ?? 0) ||
+      b.rankScore - a.rankScore,
   );
 }
 
@@ -417,40 +508,44 @@ async function getWatchedPeople(
   const { maxSeedMovies = 4, maxActors = 5, maxDirectors = 3 } = options;
   const actorWeights = new Map<number, number>();
   const directorWeights = new Map<number, number>();
-  const responses = await Promise.allSettled(
-    seedMovieIds
-      .slice(0, maxSeedMovies)
-      .map((movieId) =>
+  const limitedSeeds = seedMovieIds.slice(0, maxSeedMovies);
+
+  for (let offset = 0; offset < limitedSeeds.length; offset += 6) {
+    const batch = limitedSeeds.slice(offset, offset + 6);
+    const responses = await Promise.allSettled(
+      batch.map((movieId) =>
         getTmdb<TmdbCredits>(
           `/movie/${movieId}/credits`,
           { language: "it-IT" },
           12 * 60 * 60 * 1000,
         ),
       ),
-  );
+    );
 
-  responses.forEach((response, seedIndex) => {
-    if (response.status !== "fulfilled") return;
-    const recencyWeight = 1 / (1 + seedIndex * 0.35);
-    const credits = response.value;
+    responses.forEach((response, batchIndex) => {
+      if (response.status !== "fulfilled") return;
+      const seedIndex = offset + batchIndex;
+      const recencyWeight = 1 / (1 + seedIndex * 0.12);
+      const credits = response.value;
 
-    (credits.cast ?? []).slice(0, 8).forEach((person, rank) => {
-      const castOrder = person.order ?? rank;
-      const weight = recencyWeight / (1 + castOrder * 0.12);
-      actorWeights.set(person.id, (actorWeights.get(person.id) ?? 0) + weight);
-    });
-
-    (credits.crew ?? [])
-      .filter((person) => person.job === "Director")
-      .slice(0, 2)
-      .forEach((person, rank) => {
-        const weight = recencyWeight * (1.5 / (1 + rank * 0.2));
-        directorWeights.set(
-          person.id,
-          (directorWeights.get(person.id) ?? 0) + weight,
-        );
+      (credits.cast ?? []).slice(0, 8).forEach((person, rank) => {
+        const castOrder = person.order ?? rank;
+        const weight = recencyWeight / (1 + castOrder * 0.12);
+        actorWeights.set(person.id, (actorWeights.get(person.id) ?? 0) + weight);
       });
-  });
+
+      (credits.crew ?? [])
+        .filter((person) => person.job === "Director")
+        .slice(0, 2)
+        .forEach((person, rank) => {
+          const weight = recencyWeight * (1.5 / (1 + rank * 0.2));
+          directorWeights.set(
+            person.id,
+            (directorWeights.get(person.id) ?? 0) + weight,
+          );
+        });
+    });
+  }
 
   const topPeople = (weights: Map<number, number>, limit: number) =>
     [...weights.entries()]
@@ -527,31 +622,59 @@ async function getPersonDiscoverCandidates(
     return [];
   }
 
+  const candidates = new Map<number, PersonDiscoverCandidate>();
+  const merge = (list: PersonDiscoverCandidate[]) => {
+    for (const candidate of list) {
+      const existing = candidates.get(candidate.movie.id);
+      if (existing) {
+        existing.matchedActors ||= candidate.matchedActors;
+        existing.matchedDirectors ||= candidate.matchedDirectors;
+      } else {
+        candidates.set(candidate.movie.id, candidate);
+      }
+    }
+  };
+
   const preferred = await getPersonDiscoverAtQuality(
     people,
     params,
     page,
-    7,
-    100,
+    7.2,
+    200,
   );
-  if (preferred.length >= 20) return preferred;
+  merge(preferred);
 
-  const relaxed = await getPersonDiscoverAtQuality(
-    people,
-    params,
-    page,
-    6.5,
-    50,
-  );
-  const candidates = new Map<number, PersonDiscoverCandidate>();
-  for (const candidate of [...preferred, ...relaxed]) {
-    const existing = candidates.get(candidate.movie.id);
-    if (existing) {
-      existing.matchedActors ||= candidate.matchedActors;
-      existing.matchedDirectors ||= candidate.matchedDirectors;
-    } else {
-      candidates.set(candidate.movie.id, candidate);
-    }
+  if (page > 1 && preferred.length < 8) {
+    const pageOnePreferred = await getPersonDiscoverAtQuality(
+      people,
+      params,
+      1,
+      7.2,
+      200,
+    );
+    merge(pageOnePreferred);
+  }
+
+  if (candidates.size < 18) {
+    const relaxed = await getPersonDiscoverAtQuality(
+      people,
+      params,
+      1,
+      6.8,
+      80,
+    );
+    merge(relaxed);
+  }
+
+  if (candidates.size < 10) {
+    const broad = await getPersonDiscoverAtQuality(
+      people,
+      params,
+      1,
+      6.5,
+      50,
+    );
+    merge(broad);
   }
 
   return [...candidates.values()];
@@ -647,42 +770,164 @@ async function getAvailableSimilarMovies(
   return available;
 }
 
-async function getSimilarDirectorCandidates(
-  people: WatchedPeople,
-  params: Record<string, string | number>,
-  page: number,
-  excludedDirectorIds: Set<number>,
-  excludedMovieIds: Set<number>,
-  limit: number,
-): Promise<DirectorCandidate[]> {
-  if (people.actorIds.length === 0 && people.directorIds.length === 0) {
-    return [];
+async function getSimilarDirectorCandidates(options: {
+  people: WatchedPeople;
+  combinedSeeds: number[];
+  preferredGenres: number[];
+  params: Record<string, string | number>;
+  rotation: number;
+  excludedDirectorIds: Set<number>;
+  recentDirectorIds: Set<number>;
+  excludedMovieIds: Set<number>;
+  limit: number;
+}): Promise<DirectorCandidate[]> {
+  const {
+    people,
+    combinedSeeds,
+    preferredGenres,
+    params,
+    rotation,
+    excludedDirectorIds,
+    recentDirectorIds,
+    excludedMovieIds,
+    limit,
+  } = options;
+
+  const actorSlice = pickRotatedSlice(people.actorIds, 6, rotation, 601);
+  const similarSeeds = pickRotatedSlice(combinedSeeds, 4, rotation, 602);
+  const genreSlice = pickRotatedSlice(
+    preferredGenres,
+    Math.min(2, preferredGenres.length),
+    rotation,
+    603,
+  );
+  const actorPage = (rotation % 3) + 1;
+  const similarPage = (Math.floor(rotation / 3) % 2) + 1;
+  const genrePage = (rotation % 6) + 1;
+
+  const highRatedProviderParams: Record<string, string | number> = {
+    ...params,
+    sort_by: "vote_average.desc",
+  };
+
+  const actorDiscoverPromise =
+    actorSlice.length > 0
+      ? getPersonDiscoverCandidates(
+          { actorIds: actorSlice, directorIds: [] },
+          highRatedProviderParams,
+          actorPage,
+        )
+      : Promise.resolve([] as PersonDiscoverCandidate[]);
+
+  const similarMoviesPromise =
+    similarSeeds.length > 0
+      ? getSimilarMovies(similarSeeds, similarPage)
+      : Promise.resolve([] as SimilarMovie[]);
+
+  const genreDiscoverPromise =
+    genreSlice.length > 0
+      ? (async (): Promise<TmdbMovie[]> => {
+          const genreParams: Record<string, string | number> = {
+            ...highRatedProviderParams,
+            with_genres: genreSlice.join("|"),
+            "vote_average.gte": 7.4,
+            "vote_count.gte": 300,
+          };
+          const primary = await getTmdb<TmdbList<TmdbMovie>>(
+            "/discover/movie",
+            { ...genreParams, page: genrePage },
+            10 * 60 * 1000,
+          );
+          if ((primary.results ?? []).length >= 6 || genrePage === 1) {
+            return primary.results ?? [];
+          }
+          const fallback = await getTmdb<TmdbList<TmdbMovie>>(
+            "/discover/movie",
+            { ...genreParams, page: 1 },
+            10 * 60 * 1000,
+          );
+          return [...(primary.results ?? []), ...(fallback.results ?? [])];
+        })()
+      : Promise.resolve([] as TmdbMovie[]);
+
+  const [actorRes, similarRes, genreRes] = await Promise.allSettled([
+    actorDiscoverPromise,
+    similarMoviesPromise,
+    genreDiscoverPromise,
+  ]);
+
+  type SeededDirectorMovie = {
+    movie: TmdbMovie;
+    sourceBonus: number;
+    affinityWeight: number;
+  };
+  const mergedMovies = new Map<number, SeededDirectorMovie>();
+  const addCandidateMovie = (
+    movie: TmdbMovie,
+    sourceBonus: number,
+    affinityWeight: number,
+  ) => {
+    if (excludedMovieIds.has(movie.id)) return;
+    const existing = mergedMovies.get(movie.id);
+    if (existing) {
+      existing.sourceBonus += sourceBonus * 0.5;
+      existing.affinityWeight = Math.max(existing.affinityWeight, affinityWeight);
+    } else {
+      mergedMovies.set(movie.id, { movie, sourceBonus, affinityWeight });
+    }
+  };
+
+  if (actorRes.status === "fulfilled") {
+    for (const candidate of actorRes.value) {
+      if (
+        (candidate.movie.vote_average ?? 0) >= 7.0 &&
+        (candidate.movie.vote_count ?? 0) >= 120
+      ) {
+        addCandidateMovie(candidate.movie, 0.45, 1.5);
+      }
+    }
+  }
+  if (similarRes.status === "fulfilled") {
+    for (const candidate of similarRes.value) {
+      if (
+        (candidate.movie.vote_average ?? 0) >= 7.2 &&
+        (candidate.movie.vote_count ?? 0) >= 150
+      ) {
+        addCandidateMovie(candidate.movie, 0.4 + candidate.matchedSeeds * 0.15, 1.4);
+      }
+    }
+  }
+  if (genreRes.status === "fulfilled") {
+    for (const movie of genreRes.value) {
+      if ((movie.vote_average ?? 0) >= 7.2 && (movie.vote_count ?? 0) >= 200) {
+        addCandidateMovie(movie, 0.25, 1.15);
+      }
+    }
   }
 
-  const movieCandidates = (
-    await getPersonDiscoverCandidates(people, params, page)
-  )
-    .filter(
-      ({ movie }) =>
-        !excludedMovieIds.has(movie.id) &&
-        (movie.vote_average ?? 0) >= 7 &&
-        (movie.vote_count ?? 0) >= 100,
-    )
-    .sort(
-      (a, b) =>
-        Number(b.matchedDirectors) - Number(a.matchedDirectors) ||
-        Number(b.matchedActors) - Number(a.matchedActors) ||
-        (b.movie.vote_average ?? 0) - (a.movie.vote_average ?? 0) ||
-        (b.movie.vote_count ?? 0) - (a.movie.vote_count ?? 0),
-    )
+  const movieCandidates = [...mergedMovies.values()]
+    .sort((a, b) => {
+      const scoreA =
+        bayesianRating(a.movie.vote_average ?? 0, a.movie.vote_count ?? 0) +
+        a.sourceBonus +
+        itemJitter(a.movie.id, rotation, 0.3);
+      const scoreB =
+        bayesianRating(b.movie.vote_average ?? 0, b.movie.vote_count ?? 0) +
+        b.sourceBonus +
+        itemJitter(b.movie.id, rotation, 0.3);
+      return scoreB - scoreA;
+    })
     .slice(0, 20);
+
+  if (movieCandidates.length === 0) return [];
+
   const directorScores = new Map<
     number,
     { profile: DirectorProfile; score: number; matches: number }
   >();
 
-  for (let offset = 0; offset < movieCandidates.length; offset += 4) {
-    const batch = movieCandidates.slice(offset, offset + 4);
+  for (let offset = 0; offset < movieCandidates.length; offset += 6) {
+    const batch = movieCandidates.slice(offset, offset + 6);
     const responses = await Promise.allSettled(
       batch.map(({ movie }) =>
         getTmdb<TmdbCredits>(
@@ -697,9 +942,13 @@ async function getSimilarDirectorCandidates(
       if (response.status !== "fulfilled") return;
       const candidate = batch[index];
       const positionWeight = 1 / Math.log2(offset + index + 2);
-      const affinityWeight =
-        (candidate.matchedActors ? 1.5 : 1) *
-        (candidate.matchedDirectors ? 1.5 : 1);
+      const qualityFactor =
+        0.7 +
+        normalizedQuality(
+          candidate.movie.vote_average ?? 0,
+          candidate.movie.vote_count ?? 0,
+        ) *
+          0.6;
       for (const person of response.value.crew ?? []) {
         if (
           person.job !== "Director" ||
@@ -717,15 +966,23 @@ async function getSimilarDirectorCandidates(
           score: 0,
           matches: 0,
         };
-        current.score += positionWeight * affinityWeight;
+        current.score += positionWeight * candidate.affinityWeight * qualityFactor;
         current.matches += 1;
         directorScores.set(person.id, current);
       }
     });
   }
 
-  return [...directorScores.values()]
-    .sort((a, b) => b.score - a.score || b.matches - a.matches)
+  const ranked = [...directorScores.values()].sort(
+    (a, b) => b.score - a.score || b.matches - a.matches,
+  );
+  const pool = ranked.slice(0, Math.max(limit * 2, 16));
+  return prioritizeFresh(
+    pool,
+    (entry) => entry.profile.id,
+    recentDirectorIds,
+    rotation * 13 + 5,
+  )
     .slice(0, limit)
     .map(({ profile }) => ({
       id: profile.id,
@@ -783,25 +1040,23 @@ async function loadDirectorPicks(
         for (const movie of movieCreditsResult.value.crew ?? []) {
           if (
             movie.job === "Director" &&
-            (movie.vote_average ?? 0) >= 7 &&
+            (movie.vote_average ?? 0) >= 7.0 &&
             (movie.vote_count ?? 0) >= 100
           ) {
             uniqueMovies.set(movie.id, movie);
           }
         }
 
-        const rankedMovies = [...uniqueMovies.values()].sort(
-          (a, b) =>
-            (b.vote_average ?? 0) - (a.vote_average ?? 0) ||
-            (b.vote_count ?? 0) - (a.vote_count ?? 0),
-        );
-        const startIndex =
-          rankedMovies.length > 0 ? (rotation * 2) % rankedMovies.length : 0;
-        const rotatedMovies = [
-          ...rankedMovies.slice(startIndex),
-          ...rankedMovies.slice(0, startIndex),
-        ];
-        const movies = rotatedMovies.map((movie, index) => ({
+        const rankedMovies = [...uniqueMovies.values()].sort((a, b) => {
+          const scoreA =
+            bayesianRating(a.vote_average ?? 0, a.vote_count ?? 0) +
+            itemJitter(a.id, rotation, 0.35);
+          const scoreB =
+            bayesianRating(b.vote_average ?? 0, b.vote_count ?? 0) +
+            itemJitter(b.id, rotation, 0.35);
+          return scoreB - scoreA;
+        });
+        const movies = rankedMovies.map((movie, index) => ({
           movie,
           matchedSeeds: 0,
           rankScore: 1 / (index + 1),
@@ -823,9 +1078,9 @@ async function loadDirectorPicks(
       region,
       providerIds,
       [...selectedMovieIds],
-      7,
+      7.0,
       100,
-      12,
+      16,
       checkedIds,
     );
     if (available.length < maxMoviesPerDirector) {
@@ -834,9 +1089,9 @@ async function loadDirectorPicks(
         region,
         providerIds,
         [...selectedMovieIds],
-        7,
+        7.0,
         100,
-        12,
+        16,
         checkedIds,
       );
       available = [...available, ...additional];
@@ -1235,13 +1490,19 @@ export async function handleClientApiRequest(
 
   if (path === "/api/movies/recommendations") {
     const pageNumber = searchParams.has("page") ? Number(searchParams.get("page")) : 1;
+    const rotation = searchParams.has("rotation")
+      ? Math.max(0, Number(searchParams.get("rotation")) || 0)
+      : 0;
     const region = (searchParams.get("region") ?? "IT").toUpperCase();
     const taste = searchParams.get("taste") ?? undefined;
+    const strictGenres = searchParams.get("strictGenres") === "true";
     const genres = [
       ...new Set([...parseIds(searchParams.get("genreIds")), ...inferGenres(taste)]),
     ];
+    const genreSet = new Set(genres);
     const providers = parseIds(searchParams.get("providerIds"));
-    const seedMovieIds = parseIds(searchParams.get("seedMovieIds")).slice(0, 4);
+    const watchedSeedIds = parseIds(searchParams.get("seedMovieIds")).slice(0, 40);
+    const savedSeedIds = parseIds(searchParams.get("savedMovieIds")).slice(0, 40);
     const excludeIds = parseIds(searchParams.get("excludeIds"));
 
     if (providers.length === 0) {
@@ -1252,34 +1513,66 @@ export async function handleClientApiRequest(
       );
     }
 
+    const combinedSeeds = interleaveUnique(savedSeedIds, watchedSeedIds);
+    const similarSeeds = pickRotatedSlice(combinedSeeds, 6, rotation, 101);
+    const similarPage =
+      pageNumber === 1 ? (Math.floor(rotation / 3) % 2) + 1 : pageNumber;
+    const peopleSeeds = pickRotatedSlice(combinedSeeds, 18, rotation, 202);
+    const personPage = pageNumber === 1 ? (rotation % 2) + 1 : pageNumber;
+
+    const discoverStrategies = [
+      { sort_by: "vote_average.desc", "vote_average.gte": 7.4, "vote_count.gte": 300 },
+      { sort_by: "vote_count.desc", "vote_average.gte": 7.5, "vote_count.gte": 500 },
+      { sort_by: "popularity.desc", "vote_average.gte": 7.3, "vote_count.gte": 250 },
+    ] as const;
+    const primaryStrategy = discoverStrategies[rotation % discoverStrategies.length];
+    const initialDiscoverPage =
+      pageNumber === 1 ? (rotation % 5) + 1 : pageNumber + (rotation % 3);
+
     const providerParams: Record<string, string | number> = {
       language: "it-IT",
       region,
       include_adult: "false",
-      sort_by: "vote_average.desc",
+      sort_by: primaryStrategy.sort_by,
       with_watch_providers: expandProviderIds(providers).join("|"),
       with_watch_monetization_types: "flatrate|free|ads",
       watch_region: region,
     };
+
+    const discoverGenres =
+      !strictGenres && genres.length > 2
+        ? pickRotatedSlice(genres, Math.min(3, genres.length), rotation, 401)
+        : genres;
     const params: Record<string, string | number> = {
       ...providerParams,
-      "vote_average.gte": 7,
-      "vote_count.gte": 100,
+      "vote_average.gte": primaryStrategy["vote_average.gte"],
+      "vote_count.gte": primaryStrategy["vote_count.gte"],
     };
-    if (genres.length > 0) params.with_genres = genres.join("|");
+    if (discoverGenres.length > 0) {
+      params.with_genres = discoverGenres.join("|");
+    }
 
     const discoveryPagePromise = getTmdb<TmdbList<TmdbMovie>>(
       "/discover/movie",
-      { ...params, page: pageNumber },
+      { ...params, page: initialDiscoverPage },
       3 * 60 * 1000,
     );
-    const similarMoviesPromise = getSimilarMovies(seedMovieIds, pageNumber);
-    const watchedPeoplePromise = getWatchedPeople(seedMovieIds);
+    const similarMoviesPromise = getSimilarMovies(similarSeeds, similarPage);
+    const watchedPeoplePromise = getWatchedPeople(peopleSeeds, {
+      maxSeedMovies: 18,
+      maxActors: 12,
+      maxDirectors: 10,
+    });
     const [discoveryPage, similarMovies, watchedPeople] = await Promise.all([
       discoveryPagePromise,
       similarMoviesPromise,
       watchedPeoplePromise,
     ]);
+
+    const activePeople: WatchedPeople = {
+      actorIds: pickRotatedSlice(watchedPeople.actorIds, 6, rotation, 301),
+      directorIds: pickRotatedSlice(watchedPeople.directorIds, 4, rotation, 302),
+    };
     const checkedSimilarIds = new Set<number>();
     const [relatedMovies, personCandidates] = await Promise.all([
       getAvailableSimilarMovies(
@@ -1287,12 +1580,12 @@ export async function handleClientApiRequest(
         region,
         providers,
         excludeIds,
-        7,
+        7.0,
         100,
         32,
         checkedSimilarIds,
       ),
-      getPersonDiscoverCandidates(watchedPeople, providerParams, pageNumber),
+      getPersonDiscoverCandidates(activePeople, providerParams, personPage),
     ]);
     const relaxedRelatedMovies =
       relatedMovies.length < 20
@@ -1307,6 +1600,7 @@ export async function handleClientApiRequest(
             checkedSimilarIds,
           )
         : [];
+
     type ScoredMovie = {
       movie: Movie;
       matchedSeeds: number;
@@ -1330,6 +1624,13 @@ export async function handleClientApiRequest(
       } = {},
     ) => {
       if (excluded.has(movie.id)) return;
+      if (
+        strictGenres &&
+        genreSet.size > 0 &&
+        !(movie.genre_ids ?? []).some((id) => genreSet.has(id))
+      ) {
+        return;
+      }
       const current = movieResults.get(movie.id);
       if (current) {
         current.matchedSeeds = Math.max(
@@ -1364,41 +1665,102 @@ export async function handleClientApiRequest(
       });
     }
 
-    const qualityLevels = [
-      { "vote_average.gte": 7, "vote_count.gte": 100 },
-      { "vote_average.gte": 6.5, "vote_count.gte": 50 },
+    const qualityLevels: Array<{
+      sort_by: string;
+      "vote_average.gte": number;
+      "vote_count.gte": number;
+      minCandidatesToStop: number;
+    }> = [
+      { ...primaryStrategy, minCandidatesToStop: 24 },
+      {
+        sort_by: "vote_average.desc",
+        "vote_average.gte": 7.0,
+        "vote_count.gte": 120,
+        minCandidatesToStop: 20,
+      },
+      {
+        sort_by: "vote_average.desc",
+        "vote_average.gte": 6.6,
+        "vote_count.gte": 60,
+        minCandidatesToStop: 16,
+      },
     ];
-    for (const [qualityIndex, quality] of qualityLevels.entries()) {
-      if (movieResults.size >= 20) break;
-      const qualityParams = { ...params, ...quality };
-      const lastPageToScan = Math.min(500, pageNumber + 2);
 
-      for (
-        let scanPage = pageNumber;
-        scanPage <= lastPageToScan && movieResults.size < 20;
-        scanPage += 1
-      ) {
-        const payload =
-          qualityIndex === 0 && scanPage === pageNumber
-            ? discoveryPage
-            : await getTmdb<TmdbList<TmdbMovie>>(
-                "/discover/movie",
-                { ...qualityParams, page: scanPage },
-                3 * 60 * 1000,
-              );
-        totalPages = payload.total_pages ?? 0;
-        totalResults = payload.total_results ?? 0;
+    for (const [qualityIndex, quality] of qualityLevels.entries()) {
+      if (movieResults.size >= quality.minCandidatesToStop) break;
+      const qualityParams: Record<string, string | number> = {
+        ...params,
+        sort_by: quality.sort_by,
+        "vote_average.gte": quality["vote_average.gte"],
+        "vote_count.gte": quality["vote_count.gte"],
+      };
+      const scannedPages = new Set<number>();
+      let pagesFetched = 0;
+      const maxPagesToScan = 5;
+
+      const buildPageOrder = (maxAvailablePages: number): number[] => {
+        const order: number[] = [];
+        const startPage =
+          qualityIndex === 0 ? initialDiscoverPage : 1;
+        const cap = Math.max(1, Math.min(500, maxAvailablePages));
+        for (let p = Math.min(startPage, cap); p <= cap && order.length < maxPagesToScan; p += 1) {
+          order.push(p);
+        }
+        for (let p = 1; p < Math.min(startPage, cap) && order.length < maxPagesToScan; p += 1) {
+          order.push(p);
+        }
+        return order;
+      };
+
+      if (qualityIndex === 0) {
+        scannedPages.add(initialDiscoverPage);
+        pagesFetched += 1;
+        for (const movie of discoveryPage.results ?? []) {
+          addMovie(movie);
+        }
+      }
+
+      const candidatePages = buildPageOrder(
+        qualityIndex === 0 ? totalPages || 1 : 500,
+      );
+      let levelTotalPages = qualityIndex === 0 ? totalPages : 0;
+      let levelTotalResults = qualityIndex === 0 ? totalResults : 0;
+
+      for (const scanPage of candidatePages) {
+        if (movieResults.size >= quality.minCandidatesToStop || pagesFetched >= maxPagesToScan) {
+          break;
+        }
+        if (scannedPages.has(scanPage)) continue;
+        scannedPages.add(scanPage);
+        pagesFetched += 1;
+
+        const payload = await getTmdb<TmdbList<TmdbMovie>>(
+          "/discover/movie",
+          { ...qualityParams, page: scanPage },
+          3 * 60 * 1000,
+        );
+        levelTotalPages = payload.total_pages ?? levelTotalPages;
+        levelTotalResults = payload.total_results ?? levelTotalResults;
+        if (qualityIndex === 0) {
+          totalPages = levelTotalPages;
+          totalResults = levelTotalResults;
+        } else if (levelTotalPages > totalPages) {
+          totalPages = levelTotalPages;
+          totalResults = levelTotalResults;
+        }
 
         for (const movie of payload.results ?? []) {
           addMovie(movie);
         }
 
-        if (scanPage >= totalPages) break;
+        if (scanPage >= levelTotalPages && qualityIndex > 0) {
+          break;
+        }
       }
 
       if (
-        movieResults.size >= 20 ||
-        (totalResults === 0 && qualityIndex === 1)
+        movieResults.size >= quality.minCandidatesToStop ||
+        (levelTotalResults === 0 && qualityIndex === qualityLevels.length - 1)
       ) {
         break;
       }
@@ -1406,26 +1768,37 @@ export async function handleClientApiRequest(
 
     const rankedMovies = [...movieResults.values()];
     const combinedScore = (item: ScoredMovie) => {
+      const quality = normalizedQuality(item.movie.voteAverage, item.voteCount);
+      const artistAffinity = Math.min(
+        1,
+        (item.matchedDirectors ? 0.65 : 0) + (item.matchedActors ? 0.45 : 0),
+      );
       const seedAffinity = Math.min(
         1,
-        (item.matchedSeeds / 4) * 0.65 + (item.rankScore / 4) * 0.35,
+        (item.matchedSeeds / 3) * 0.65 + (item.rankScore / 3) * 0.35,
       );
-      const artistAffinity =
-        (item.matchedActors ? 0.5 : 0) + (item.matchedDirectors ? 0.5 : 0);
+      const matchedGenreCount =
+        genreSet.size > 0
+          ? item.movie.genreIds.filter((id) => genreSet.has(id)).length
+          : 0;
+      const genreAffinity =
+        genreSet.size > 0
+          ? Math.min(1, matchedGenreCount / Math.min(2, genreSet.size))
+          : 0;
+      const jitter = itemJitter(item.movie.id, rotation, 0.12);
       return (
-        (item.movie.voteAverage / 10) * 0.5 +
-        seedAffinity * 0.25 +
-        artistAffinity * 0.25
+        quality * 0.48 +
+        artistAffinity * 0.24 +
+        seedAffinity * 0.16 +
+        genreAffinity * 0.12 +
+        jitter
       );
     };
     rankedMovies.sort(
       (a, b) =>
         combinedScore(b) - combinedScore(a) ||
-        Number(b.matchedDirectors) - Number(a.matchedDirectors) ||
-        Number(b.matchedActors) - Number(a.matchedActors) ||
-        b.matchedSeeds - a.matchedSeeds ||
-        b.rankScore - a.rankScore ||
-        b.movie.voteAverage - a.movie.voteAverage ||
+        bayesianRating(b.movie.voteAverage, b.voteCount) -
+          bayesianRating(a.movie.voteAverage, a.voteCount) ||
         b.voteCount - a.voteCount,
     );
 
@@ -1450,8 +1823,10 @@ export async function handleClientApiRequest(
   if (path === "/api/movies/director-discoveries") {
     const region = (searchParams.get("region") ?? "IT").toUpperCase();
     const providerIds = parseIds(searchParams.get("providerIds"));
-    const rotation = searchParams.has("rotation") ? Number(searchParams.get("rotation")) : 0;
-    const discoveryPage = (rotation % 5) + 1;
+    const rotation = searchParams.has("rotation")
+      ? Math.max(0, Number(searchParams.get("rotation")) || 0)
+      : 0;
+    const discoveryPage = (rotation % 12) + 1;
     if (providerIds.length === 0) {
       throw new ClientMovieError(
         400,
@@ -1461,27 +1836,53 @@ export async function handleClientApiRequest(
     }
 
     const watchedMovieIds = parseIds(searchParams.get("watchedMovieIds"));
+    const savedMovieIds = parseIds(searchParams.get("savedMovieIds"));
     const followedDirectorIds = parseIds(searchParams.get("followedDirectorIds"));
-    const excludedMovieIds = [
-      ...new Set([...watchedMovieIds, ...parseIds(searchParams.get("excludeMovieIds"))]),
+    const recentDirectorIds = new Set(
+      parseIds(searchParams.get("excludeDirectorIds")),
+    );
+    const preferredGenres = [
+      ...new Set([
+        ...parseIds(searchParams.get("genreIds")),
+        ...inferGenres(searchParams.get("taste") ?? undefined),
+      ]),
     ];
-    const discoverParams: Record<string, string | number> = {
+    const excludedMovieIds = [
+      ...new Set([
+        ...watchedMovieIds,
+        ...savedMovieIds,
+        ...parseIds(searchParams.get("excludeMovieIds")),
+      ]),
+    ];
+
+    const discoverStrategies = [
+      { sort_by: "vote_average.desc", "vote_average.gte": 7.6, "vote_count.gte": 400 },
+      { sort_by: "vote_count.desc", "vote_average.gte": 7.5, "vote_count.gte": 700 },
+      { sort_by: "popularity.desc", "vote_average.gte": 7.3, "vote_count.gte": 300 },
+    ] as const;
+    const primaryStrategy = discoverStrategies[rotation % discoverStrategies.length];
+
+    const baseProviderParams: Record<string, string | number> = {
       language: "it-IT",
       region,
       watch_region: region,
       include_adult: "false",
-      sort_by: "popularity.desc",
-      "vote_average.gte": 7.2,
-      "vote_count.gte": 1000,
       with_watch_providers: expandProviderIds(providerIds).join("|"),
       with_watch_monetization_types: "flatrate|free|ads",
     };
+    const discoverParams: Record<string, string | number> = {
+      ...baseProviderParams,
+      ...primaryStrategy,
+    };
 
-    const [watchedPeople, popularMovies] = await Promise.all([
-      getWatchedPeople(watchedMovieIds.slice(0, 16), {
-        maxSeedMovies: 16,
-        maxActors: 8,
-        maxDirectors: 8,
+    const combinedSeeds = interleaveUnique(savedMovieIds, watchedMovieIds);
+    const selectedSeeds = pickRotatedSlice(combinedSeeds, 24, rotation, 501);
+
+    const [watchedPeople, popularMoviesPrimary] = await Promise.all([
+      getWatchedPeople(selectedSeeds, {
+        maxSeedMovies: 24,
+        maxActors: 14,
+        maxDirectors: 16,
       }),
       getTmdb<TmdbList<TmdbMovie>>(
         "/discover/movie",
@@ -1490,17 +1891,41 @@ export async function handleClientApiRequest(
       ),
     ]);
 
+    let popularMovieCandidates = (popularMoviesPrimary.results ?? []).slice(0, 20);
+    if (popularMovieCandidates.length < 6 && discoveryPage > 1) {
+      const fallbackPopular = await getTmdb<TmdbList<TmdbMovie>>(
+        "/discover/movie",
+        { ...discoverParams, page: 1 },
+        30 * 60 * 1000,
+      );
+      const seenPopular = new Set(popularMovieCandidates.map((m) => m.id));
+      for (const movie of fallbackPopular.results ?? []) {
+        if (!seenPopular.has(movie.id)) {
+          popularMovieCandidates.push(movie);
+          seenPopular.add(movie.id);
+        }
+      }
+      popularMovieCandidates = popularMovieCandidates.slice(0, 20);
+    }
+
     const usedDirectorIds = new Set<number>();
-    const followedCandidates = rotateItems(followedDirectorIds, rotation)
-      .slice(0, 4)
+    const followedCandidates = prioritizeFresh(
+      followedDirectorIds,
+      (id) => id,
+      recentDirectorIds,
+      rotation * 13 + 1,
+    )
+      .slice(0, 3)
       .map((id) => ({ id, source: "followed" as const }));
     for (const candidate of followedCandidates) {
       usedDirectorIds.add(candidate.id);
     }
 
-    const watchedCandidates = rotateItems(
+    const watchedCandidates = prioritizeFresh(
       watchedPeople.directorIds.filter((id) => !usedDirectorIds.has(id)),
-      rotation,
+      (id) => id,
+      recentDirectorIds,
+      rotation * 13 + 2,
     )
       .slice(0, 5)
       .map((id) => ({ id, source: "watched" as const }));
@@ -1512,27 +1937,26 @@ export async function handleClientApiRequest(
       ...watchedCandidates,
     ];
 
-    const similarCandidates = await getSimilarDirectorCandidates(
-      watchedPeople,
-      discoverParams,
-      discoveryPage,
-      usedDirectorIds,
-      new Set(excludedMovieIds),
-      6,
-    );
-    for (const candidate of rotateItems(similarCandidates, rotation).slice(
-      0,
-      4,
-    )) {
+    const similarCandidates = await getSimilarDirectorCandidates({
+      people: watchedPeople,
+      combinedSeeds,
+      preferredGenres,
+      params: baseProviderParams,
+      rotation,
+      excludedDirectorIds: usedDirectorIds,
+      recentDirectorIds,
+      excludedMovieIds: new Set(excludedMovieIds),
+      limit: 10,
+    });
+    for (const candidate of similarCandidates.slice(0, 5)) {
       if (usedDirectorIds.has(candidate.id)) continue;
       usedDirectorIds.add(candidate.id);
       personalizedCandidates.push(candidate);
     }
 
     const popularDirectorProfiles = new Map<number, DirectorProfile>();
-    const popularMovieCandidates = (popularMovies.results ?? []).slice(0, 20);
-    for (let offset = 0; offset < popularMovieCandidates.length; offset += 4) {
-      const movieBatch = popularMovieCandidates.slice(offset, offset + 4);
+    for (let offset = 0; offset < popularMovieCandidates.length; offset += 6) {
+      const movieBatch = popularMovieCandidates.slice(offset, offset + 6);
       const creditResponses = await Promise.allSettled(
         movieBatch.map((movie) =>
           getTmdb<TmdbCredits>(
@@ -1560,13 +1984,15 @@ export async function handleClientApiRequest(
           });
         }
       });
-      if (popularDirectorProfiles.size >= 12) break;
     }
 
-    const discoverCandidates: DirectorCandidate[] = [
-      ...popularDirectorProfiles.values(),
-    ]
-      .slice(0, 8)
+    const discoverCandidates: DirectorCandidate[] = prioritizeFresh(
+      [...popularDirectorProfiles.values()],
+      (profile) => profile.id,
+      recentDirectorIds,
+      rotation * 13 + 7,
+    )
+      .slice(0, 10)
       .map((profile) => ({
         id: profile.id,
         source: "popular" as const,
@@ -1582,14 +2008,16 @@ export async function handleClientApiRequest(
     );
 
     const response: DirectorDiscoveriesResponse = {
-      personalized: picks.filter(
-        (pick) =>
-          pick.source !== "popular" &&
-          (pick.source === "followed" || pick.movies.length > 0),
-      ),
-      discover: picks.filter(
-        (pick) => pick.source === "popular" && pick.movies.length > 0,
-      ),
+      personalized: picks
+        .filter(
+          (pick) =>
+            pick.source !== "popular" &&
+            (pick.source === "followed" || pick.movies.length > 0),
+        )
+        .slice(0, 8),
+      discover: picks
+        .filter((pick) => pick.source === "popular" && pick.movies.length > 0)
+        .slice(0, 6),
     };
     return response;
   }

@@ -157,10 +157,25 @@ export type GetMovieRecommendationsParams = {
      */
     providerIds: string;
     /**
-     * Up to four movie IDs from the user's watched list to personalize recommendations by title similarity.
-     * @maxLength 100
+     * Comma-separated movie IDs from the user's watched list to personalize recommendations by title similarity, directors, and actors.
+     * @maxLength 1000
      */
     seedMovieIds?: string;
+    /**
+     * Comma-separated movie IDs from the user's saved watchlist to mine for similar titles, directors, and actors.
+     * @maxLength 1000
+     */
+    savedMovieIds?: string;
+    /**
+     * Rotates seed slices, people subsets, discover pages, sort strategies, and ranking jitter when reloading.
+     * @minimum 0
+     * @maximum 1000000
+     */
+    rotation?: number;
+    /**
+     * When true, enforces that all returned movies match at least one genre in genreIds.
+     */
+    strictGenres?: boolean;
     /**
      * Comma-separated movie IDs already shown, watched, or dismissed.
      * @maxLength 10000
@@ -227,6 +242,26 @@ export type GetDirectorDiscoveriesParams = {
      * @maxLength 2000
      */
     watchedMovieIds?: string;
+    /**
+     * Comma-separated saved movie IDs used to discover directors, actors, and similar films (and excluded from suggested movies).
+     * @maxLength 2000
+     */
+    savedMovieIds?: string;
+    /**
+     * Comma-separated preferred genre IDs inferred from watched and saved films.
+     * @maxLength 200
+     */
+    genreIds?: string;
+    /**
+     * Optional free-text description used to infer additional preferred genres.
+     * @maxLength 500
+     */
+    taste?: string;
+    /**
+     * Comma-separated director IDs recently shown in this session (softly deprioritized on refresh).
+     * @maxLength 500
+     */
+    excludeDirectorIds?: string;
     /**
      * Comma-separated director IDs explicitly followed by the user.
      * @maxLength 500

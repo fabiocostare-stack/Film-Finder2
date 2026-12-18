@@ -42,8 +42,12 @@ let nextFeedSessionId = 0;
 type RecommendationProfile = {
   providerIds: string;
   seedMovieIds: string;
+  savedMovieIds: string;
   genreIds: string;
   taste: string;
+  rotation: number;
+  strictGenres: boolean;
+  moodExcludeIds: number[];
 };
 
 type MoodKey =
@@ -98,17 +102,24 @@ const MOOD_OPTIONS: Array<{
   { key: "animation", label: "Animazione", icon: "film", genreIds: [16] },
 ];
 
-function getPreferredGenres(movies: Movie[]): number[] {
+function getPreferredGenres(
+  watchedMovies: Movie[],
+  savedMovies: Movie[],
+): number[] {
   const weights = new Map<number, number>();
-  movies.slice(0, 60).forEach((movie, index) => {
-    const recencyWeight = 1 / (1 + index * 0.12);
-    for (const genreId of new Set(movie.genreIds)) {
-      weights.set(genreId, (weights.get(genreId) ?? 0) + recencyWeight);
-    }
-  });
+  const addMovies = (movies: Movie[], weightScale: number) => {
+    movies.slice(0, 60).forEach((movie, index) => {
+      const recencyWeight = weightScale / (1 + index * 0.08);
+      for (const genreId of new Set(movie.genreIds)) {
+        weights.set(genreId, (weights.get(genreId) ?? 0) + recencyWeight);
+      }
+    });
+  };
+  addMovies(watchedMovies, 1);
+  addMovies(savedMovies, 1.15);
   return [...weights.entries()]
     .sort((a, b) => b[1] - a[1] || a[0] - b[0])
-    .slice(0, 4)
+    .slice(0, 6)
     .map(([genreId]) => genreId);
 }
 
@@ -139,6 +150,8 @@ export default function HomeScreen() {
   const appendedPageRef = useRef<number>(0);
   const requestedPageRef = useRef<number | null>(null);
   const previousPreferenceKeyRef = useRef<string | null>(null);
+  const rotationRef = useRef<number>(Math.floor(Math.random() * 1000));
+  const moodShownByKeyRef = useRef<Record<string, number[]>>({});
   const hasSelectedProviders = preferences.selectedProviders.length > 0;
   const searchParams: SearchMoviesParams = {
     query: submitted,
@@ -176,36 +189,58 @@ export default function HomeScreen() {
     [selectedMood],
   );
   const preferredGenres = useMemo(
-    () => getPreferredGenres(preferences.watchedMovies),
-    [preferences.watchedMovies],
+    () =>
+      getPreferredGenres(preferences.watchedMovies, preferences.savedMovies),
+    [preferences.savedMovies, preferences.watchedMovies],
   );
-  const currentProfile = useMemo<RecommendationProfile>(
-    () => ({
+  const currentProfile = useMemo<Omit<RecommendationProfile, "rotation" | "moodExcludeIds">>(() => {
+    const isAll = activeMood.key === "all";
+    const moodGenreSet = new Set(activeMood.genreIds);
+    const matchesMood = (movie: Movie) =>
+      movie.genreIds.some((id) => moodGenreSet.has(id));
+
+    const watchedSeeds = isAll
+      ? preferences.watchedMovies.slice(0, 30)
+      : (() => {
+          const matched = preferences.watchedMovies
+            .filter(matchesMood)
+            .slice(0, 30);
+          return matched.length > 0
+            ? matched
+            : preferences.watchedMovies.slice(0, 15);
+        })();
+    const savedSeeds = isAll
+      ? preferences.savedMovies.slice(0, 30)
+      : (() => {
+          const matched = preferences.savedMovies
+            .filter(matchesMood)
+            .slice(0, 30);
+          return matched.length > 0
+            ? matched
+            : preferences.savedMovies.slice(0, 15);
+        })();
+
+    return {
       providerIds: preferences.selectedProviders
         .map((provider) => provider.id)
         .join(","),
-      seedMovieIds:
-        activeMood.key === "all"
-          ? preferences.watchedMovies
-              .slice(0, 4)
-              .map((movie) => movie.id)
-              .join(",")
-          : "",
-      genreIds:
-        activeMood.key === "all"
-          ? preferredGenres.join(",")
-          : activeMood.genreIds.join(","),
-      taste: activeMood.key === "all" ? preferences.taste.trim() : "",
-    }),
-    [
-      activeMood,
-      preferredGenres,
-      preferences.selectedProviders,
-      preferences.taste,
-      preferences.watchedMovies,
-    ],
-  );
-  const currentProfileRef = useRef<RecommendationProfile>(currentProfile);
+      seedMovieIds: watchedSeeds.map((movie) => movie.id).join(","),
+      savedMovieIds: savedSeeds.map((movie) => movie.id).join(","),
+      genreIds: isAll ? preferredGenres.join(",") : activeMood.genreIds.join(","),
+      taste: isAll ? preferences.taste.trim() : "",
+      strictGenres: !isAll,
+    };
+  }, [
+    activeMood,
+    preferredGenres,
+    preferences.savedMovies,
+    preferences.selectedProviders,
+    preferences.taste,
+    preferences.watchedMovies,
+  ]);
+  const currentProfileRef = useRef<
+    Omit<RecommendationProfile, "rotation" | "moodExcludeIds">
+  >(currentProfile);
   currentProfileRef.current = currentProfile;
   const preferenceKey = useMemo(
     () =>
@@ -236,7 +271,9 @@ export default function HomeScreen() {
   const excludedIds = useMemo(
     () =>
       [
-        ...(selectedMood === "all" ? preferences.shownMovieIds : []),
+        ...(selectedMood === "all"
+          ? preferences.shownMovieIds
+          : (feedProfile?.moodExcludeIds ?? [])),
         ...preferences.dismissedMovieIds,
         ...preferences.watchedMovies.map((movie) => movie.id),
         ...preferences.savedMovies.map((movie) => movie.id),
@@ -244,6 +281,7 @@ export default function HomeScreen() {
         .slice(-900)
         .join(","),
     [
+      feedProfile?.moodExcludeIds,
       preferences.dismissedMovieIds,
       preferences.watchedMovies,
       preferences.savedMovies,
@@ -251,29 +289,42 @@ export default function HomeScreen() {
       selectedMood,
     ],
   );
+  const buildSnapshotProfile = useCallback(
+    (nextRotation: number): RecommendationProfile => ({
+      ...currentProfileRef.current,
+      rotation: nextRotation,
+      moodExcludeIds:
+        selectedMood === "all"
+          ? []
+          : [...(moodShownByKeyRef.current[selectedMood] ?? [])],
+    }),
+    [selectedMood],
+  );
   const startNewFeed = useCallback(() => {
+    const nextRotation = (rotationRef.current + 1) % 1_000_000;
+    rotationRef.current = nextRotation;
     feedMoviesRef.current = [];
     setFeedMovies([]);
     setTotalPages(0);
     setPage(1);
     appendedPageRef.current = 0;
     requestedPageRef.current = null;
-    setFeedProfile(currentProfileRef.current);
+    setFeedProfile(buildSnapshotProfile(nextRotation));
     setFeedGeneration((current) => current + 1);
-  }, []);
+  }, [buildSnapshotProfile]);
 
   useEffect(() => {
     if (!isReady) return;
     if (previousPreferenceKeyRef.current === null) {
       previousPreferenceKeyRef.current = preferenceKey;
-      setFeedProfile(currentProfileRef.current);
+      setFeedProfile(buildSnapshotProfile(rotationRef.current));
       return;
     }
     if (previousPreferenceKeyRef.current !== preferenceKey) {
       previousPreferenceKeyRef.current = preferenceKey;
       startNewFeed();
     }
-  }, [isReady, preferenceKey, startNewFeed]);
+  }, [buildSnapshotProfile, isReady, preferenceKey, startNewFeed]);
 
   const queryParams = useMemo<GetMovieRecommendationsParams>(
     () => ({
@@ -281,9 +332,12 @@ export default function HomeScreen() {
       page,
       providerIds: feedProfile?.providerIds ?? "",
       seedMovieIds: feedProfile?.seedMovieIds || undefined,
+      savedMovieIds: feedProfile?.savedMovieIds || undefined,
       genreIds: feedProfile?.genreIds || undefined,
       excludeIds: excludedIds || undefined,
       taste: feedProfile?.taste || undefined,
+      rotation: feedProfile?.rotation,
+      strictGenres: feedProfile?.strictGenres || undefined,
     }),
     [excludedIds, feedProfile, page],
   );
@@ -325,13 +379,23 @@ export default function HomeScreen() {
           !savedIds.has(movie.id),
       )
       .slice(0, Math.max(0, MAX_VISIBLE_MOVIES - feedMoviesRef.current.length));
-    if (additions.length === 0) return;
+    if (additions.length === 0) {
+      if (selectedMood !== "all" && page === 1) {
+        moodShownByKeyRef.current[selectedMood] = [];
+      }
+      return;
+    }
 
     const nextMovies = [...feedMoviesRef.current, ...additions];
     feedMoviesRef.current = nextMovies;
     setFeedMovies(nextMovies);
     if (selectedMood === "all") {
       markShown(additions.map((movie) => movie.id));
+    } else {
+      const prev = moodShownByKeyRef.current[selectedMood] ?? [];
+      moodShownByKeyRef.current[selectedMood] = [
+        ...new Set([...prev, ...additions.map((movie) => movie.id)]),
+      ].slice(-120);
     }
   }, [markShown, page, recommendations.data, savedIds, selectedMood, watchedIds]);
 
